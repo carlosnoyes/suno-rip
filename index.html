@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Suno MP3 Downloader</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #1a1a2e;
+            color: #eee;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .container {
+            background: #16213e;
+            border-radius: 12px;
+            padding: 2rem;
+            max-width: 500px;
+            width: 90%;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+        }
+        h1 {
+            font-size: 1.4rem;
+            margin-bottom: 0.5rem;
+        }
+        p.subtitle {
+            color: #888;
+            font-size: 0.85rem;
+            margin-bottom: 1.5rem;
+        }
+        input {
+            width: 100%;
+            padding: 0.75rem 1rem;
+            border-radius: 8px;
+            border: 1px solid #333;
+            background: #0f3460;
+            color: #eee;
+            font-size: 0.95rem;
+            outline: none;
+        }
+        input:focus { border-color: #e94560; }
+        button {
+            margin-top: 1rem;
+            width: 100%;
+            padding: 0.75rem;
+            border: none;
+            border-radius: 8px;
+            background: #e94560;
+            color: #fff;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        button:hover { background: #c73652; }
+        button:disabled { background: #555; cursor: not-allowed; }
+        .status {
+            margin-top: 1rem;
+            padding: 0.75rem;
+            border-radius: 8px;
+            font-size: 0.9rem;
+            display: none;
+        }
+        .status.error { display: block; background: #3b1122; color: #ff6b6b; }
+        .status.success { display: block; background: #113b22; color: #6bffa1; }
+        .status.loading { display: block; background: #2a2a00; color: #ffd36b; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Suno MP3 Downloader</h1>
+        <p class="subtitle">Paste a Suno song link to download the MP3.</p>
+        <input type="text" id="url" placeholder="https://suno.com/song/..." />
+        <button id="btn" onclick="download()">Download MP3</button>
+        <div class="status" id="status"></div>
+    </div>
+    <script>
+        function extractId(input) {
+            // Match UUID from suno.com/song/{uuid} URL
+            const songMatch = input.match(/suno\.com\/song\/([0-9a-f-]{36})/i);
+            if (songMatch) return { type: 'uuid', value: songMatch[1] };
+            // Accept a raw UUID
+            const uuidMatch = input.match(/^[0-9a-f-]{36}$/i);
+            if (uuidMatch) return { type: 'uuid', value: uuidMatch[0] };
+            // Match short share links: suno.com/s/... or ?sh= parameter
+            if (input.match(/suno\.com/i)) return { type: 'page', value: input };
+            return null;
+        }
+
+        function setStatus(msg, type, html) {
+            const el = document.getElementById('status');
+            if (html) el.innerHTML = msg; else el.textContent = msg;
+            el.className = 'status ' + type;
+        }
+
+        async function resolvePageForUuid(url) {
+            // Use a CORS proxy to fetch the Suno page and extract the UUID
+            const proxies = [
+                (u) => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`,
+                (u) => `https://corsproxy.io/?${encodeURIComponent(u)}`,
+            ];
+            for (const proxy of proxies) {
+                try {
+                    const resp = await fetch(proxy(url));
+                    if (!resp.ok) continue;
+                    const text = await resp.text();
+                    const match = text.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+                    if (match) return match[0];
+                } catch (e) { /* try next proxy */ }
+            }
+            return null;
+        }
+
+        async function download() {
+            const input = document.getElementById('url').value.trim();
+            const btn = document.getElementById('btn');
+
+            if (!input) {
+                setStatus('Please paste a Suno link.', 'error');
+                return;
+            }
+
+            const result = extractId(input);
+            if (!result) {
+                setStatus('Could not find a valid Suno song ID in that link.', 'error');
+                return;
+            }
+
+            btn.disabled = true;
+            let id;
+
+            if (result.type === 'uuid') {
+                id = result.value;
+            } else {
+                setStatus('Resolving short link...', 'loading');
+                id = await resolvePageForUuid(result.value);
+                if (!id) {
+                    setStatus('Could not resolve the song ID from that link. Try using the full suno.com/song/... URL instead.', 'error');
+                    btn.disabled = false;
+                    return;
+                }
+            }
+
+            const mp3Url = `https://cdn1.suno.ai/${id}.mp3`;
+
+            btn.disabled = true;
+            setStatus('Fetching MP3...', 'loading');
+
+            try {
+                const resp = await fetch(mp3Url);
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
+                const blob = await resp.blob();
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = `${id}.mp3`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(a.href);
+
+                setStatus('Download started!', 'success');
+            } catch (e) {
+                setStatus(`Failed to fetch MP3. The CDN may block direct browser requests (CORS). Try right-clicking and "Save link as..." instead: ${mp3Url}`, 'error');
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        // Allow Enter key to trigger download
+        document.getElementById('url').addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') download();
+        });
+    </script>
+</body>
+</html>
